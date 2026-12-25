@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>IChat — Iroha Chat</title>
+  <title>Main Page | IChat</title>
 
   <!-- Markdown renderer & HTML sanitizer (dengan fallback aman jika offline) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js" defer></script>
@@ -1485,6 +1485,51 @@
     #charCounter.is-warn { color: var(--color-warning); }
     #charCounter.is-limit { color: var(--color-danger); }
 
+    /* Inline connection / CORS diagnostic panel */
+    .diag-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding: 11px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--color-border);
+      background: var(--surface-subtle);
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--color-text-secondary);
+      animation: revealIn 200ms var(--cubic-enter);
+    }
+    .diag-title {
+      font-weight: 600;
+      color: var(--color-text);
+    }
+    .diag-list {
+      margin: 0;
+      padding-left: 17px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .diag-code {
+      display: block;
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--color-border);
+      background: var(--surface-code);
+      color: var(--color-text);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .diag-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
     .divider {
       height: 1px;
       background: var(--color-border-subtle);
@@ -1866,29 +1911,16 @@
               <span id="keyStatusText"></span>
             </div>
           </div>
-        </div>
 
-        <!-- Model Dropdown: ONLY shown after API key is entered AND validated -->
-        <div id="modelFieldWrap" class="field reveal-in" hidden>
-          <div class="field-head">
-            <label class="field-label" for="setModelSelect">Model</label>
-            <button type="button" id="toggleManualModelBtn" class="btn btn-ghost btn-sm">Manual input</button>
-          </div>
-          <select id="setModelSelect" class="select input-mono"></select>
-          <input id="setModelManual" type="text" class="input input-mono" placeholder="e.g. gpt-4o-mini" autocomplete="off" spellcheck="false" hidden>
-          <span id="modelFieldHint" class="field-hint"></span>
-        </div>
-
-        <div class="divider"></div>
-
-        <!-- Danger zone -->
-        <div class="field">
-          <div class="field-head">
-            <div>
-              <div class="field-label">Chat history</div>
-              <div class="field-hint">Delete all conversations saved in this browser.</div>
+          <!-- Inline connection / CORS diagnostic panel -->
+          <div id="connDiagPanel" class="diag-panel" hidden>
+            <div class="diag-title">Troubleshooting</div>
+            <ul id="connDiagList" class="diag-list"></ul>
+            <code id="connDiagCode" class="diag-code"></code>
+            <div class="diag-actions">
+              <button type="button" id="diagSwapHostBtn" class="btn btn-outline btn-sm" hidden></button>
+              <button type="button" id="diagCopyCurlBtn" class="btn btn-soft btn-sm">Copy curl test</button>
             </div>
-            <button type="button" id="wipeChatsBtn" class="btn btn-danger-ghost btn-sm">Delete all</button>
           </div>
         </div>
       </div>
@@ -2036,8 +2068,97 @@
       function cleanBaseUrl(raw) {
         let s = String(raw || '').trim();
         if (!s) return DEFAULT_BASE;
-        if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
-        return s.replace(/\/+$/, '');
+        if (!/^https?:\/\//i.test(s)) {
+          const isLocal = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(s);
+          s = (isLocal ? 'http://' : 'https://') + s;
+        }
+        return s
+          .replace(/\/+$/, '')
+          .replace(/\/(chat\/completions|models)$/i, '')
+          .replace(/\/+$/, '');
+      }
+
+      function diagnoseFetchError(base, err) {
+        const clean = cleanBaseUrl(base);
+        let parsed = null;
+        try {
+          parsed = new URL(clean);
+        } catch {
+          return {
+            shortStatus: 'Invalid URL',
+            headline: 'Invalid Base URL format. Example: http://localhost:20128/v1',
+            causes: [
+              'Check the protocol (http:// or https://), hostname, and port number.',
+              'Remove extra spaces or invalid characters from Base URL.'
+            ],
+            swappedUrl: null
+          };
+        }
+
+        if (err?.code === 'INVALID_URL') {
+          return {
+            shortStatus: 'Invalid URL',
+            headline: err.message,
+            causes: ['Use a valid URL such as http://localhost:20128/v1 or https://api.openai.com/v1.'],
+            swappedUrl: null
+          };
+        }
+
+        const hostname = parsed.hostname.toLowerCase();
+        const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+        let swappedUrl = null;
+        if (hostname === 'localhost' || hostname === '127.0.0.1') {
+          const alt = new URL(parsed.href);
+          alt.hostname = hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+          swappedUrl = alt.href.replace(/\/+$/, '');
+        }
+
+        if (err?.name === 'AbortError') {
+          return {
+            shortStatus: 'Timeout',
+            headline: 'Connection timed out while waiting for /models.',
+            causes: [
+              'Verify the gateway server is running and not overloaded.',
+              'Confirm the host, port, and firewall rules allow traffic.'
+            ],
+            swappedUrl
+          };
+        }
+
+        const pageProto = window.location.protocol;
+        const pageOrigin = window.location.origin;
+        const isMixedContent = pageProto === 'https:' && parsed.protocol === 'http:';
+        const isOpaqueOrigin =
+          pageOrigin === 'null' ||
+          pageProto === 'file:' ||
+          pageProto === 'about:' ||
+          pageProto === 'blob:';
+
+        const causes = [];
+        let shortStatus = 'Offline / CORS';
+        let headline = 'Unable to reach server. Make sure it is running and allows CORS.';
+
+        if (isMixedContent) {
+          shortStatus = 'Blocked (HTTPS→HTTP)';
+          headline = 'Browser blocked an HTTP endpoint from this HTTPS page (mixed content).';
+          causes.push('Open the saved index.html locally (file:// or http://localhost) instead of an HTTPS preview.');
+          causes.push('Or expose your gateway over HTTPS (e.g. Cloudflare Tunnel, ngrok, or a reverse proxy).');
+        } else if (isOpaqueOrigin && isLoopback) {
+          headline = 'This sandboxed preview or local origin may block requests to your local server.';
+          causes.push('Serve index.html from a local HTTP server (e.g. python3 -m http.server 8080) and open http://localhost:8080.');
+          causes.push('Confirm the gateway allows requests from this origin via CORS headers.');
+        }
+
+        if (isLoopback && !isMixedContent) {
+          causes.push(`Check that the server is listening on ${parsed.host} (localhost vs 127.0.0.1 can differ for IPv4/IPv6).`);
+        }
+
+        causes.push('Ensure your gateway enables CORS (Access-Control-Allow-Origin, OPTIONS preflight, and Authorization/Content-Type headers).');
+        if (isLoopback) {
+          causes.push('In Chromium browsers, local network calls from another origin also need Access-Control-Allow-Private-Network: true.');
+        }
+
+        return { shortStatus, headline, causes, swappedUrl };
       }
 
       function getHostLabel(raw) {
@@ -2246,6 +2367,15 @@
 
       async function fetchModelsWithTimeout(base, key, signal, timeoutMs = 8000) {
         const clean = cleanBaseUrl(base);
+        let parsed;
+        try {
+          parsed = new URL(clean);
+        } catch {
+          const invalidErr = new Error('Invalid Base URL format. Example: http://localhost:20128/v1');
+          invalidErr.code = 'INVALID_URL';
+          throw invalidErr;
+        }
+
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const onOuterAbort = () => controller.abort();
@@ -2262,11 +2392,26 @@
           const res = await fetch(`${clean}/models`, {
             method: 'GET',
             headers,
-            signal: controller.signal,
-            cache: 'no-store'
+            signal: controller.signal
           });
+
+          // If user omitted /v1 on a bare host and /models returns 404, try /v1/models once.
+          if (res.status === 404 && (parsed.pathname === '/' || parsed.pathname === '')) {
+            const v1Base = `${clean}/v1`;
+            const v1Res = await fetch(`${v1Base}/models`, {
+              method: 'GET',
+              headers,
+              signal: controller.signal
+            });
+            const ms = Math.max(1, Math.round(performance.now() - t0));
+            if (v1Res.status !== 404) {
+              return { res: v1Res, ms, resolvedBase: v1Base };
+            }
+            return { res, ms, resolvedBase: clean };
+          }
+
           const ms = Math.max(1, Math.round(performance.now() - t0));
-          return { res, ms };
+          return { res, ms, resolvedBase: clean };
         } finally {
           clearTimeout(timer);
           if (signal) signal.removeEventListener('abort', onOuterAbort);
@@ -2309,7 +2454,7 @@
         } else if (activeKeyStatus === 'offline') {
           bannerSlot.hidden = false;
           banner.className = 'alert alert-info';
-          bannerText.textContent = 'Unable to reach the gateway server to validate the API key. Make sure the server is running and allows CORS.';
+          bannerText.textContent = diagnoseFetchError(cfg.base, null).headline;
         } else {
           bannerSlot.hidden = true;
         }
@@ -2856,7 +3001,7 @@
         } catch (err) {
           if (err?.name !== 'AbortError') {
             const hint = err instanceof TypeError
-              ? ' Check that the gateway server is running and allows CORS.'
+              ? ` ${diagnoseFetchError(cfg.base, err).headline}`
               : '';
             assistantMsg.err = true;
             assistantMsg.errText = `${err?.message || 'Request failed.'}${hint}`;
@@ -2968,7 +3113,7 @@
         const host = getHostLabel(reqBase);
 
         try {
-          const { res, ms } = await fetchModelsWithTimeout(reqBase, reqKey, ac.signal, 7000);
+          const { res, ms, resolvedBase } = await fetchModelsWithTimeout(reqBase, reqKey, ac.signal, 7000);
           if (reqBase !== cfg.base || reqKey !== cfg.key) return;
 
           if (res.ok) {
@@ -2981,7 +3126,10 @@
 
             if (reqKey.trim()) {
               if (ids !== null) {
-                activeValidSig = reqSig;
+                if (resolvedBase && resolvedBase !== cleanBaseUrl(reqBase)) {
+                  cfg.base = resolvedBase;
+                }
+                activeValidSig = getCredSig(cfg.base, reqKey);
                 activeKeyStatus = 'valid';
                 cfg.models = ids;
                 if (!cfg.model.trim() && ids.length > 0) cfg.model = ids[0];
@@ -3046,7 +3194,7 @@
             state: 'offline',
             host,
             latencyMs: null,
-            statusText: err?.name === 'AbortError' ? 'Timeout' : 'Offline / CORS',
+            statusText: diagnoseFetchError(reqBase, err).shortStatus,
             metaText: formatTimeNow()
           });
         } finally {
@@ -3084,21 +3232,35 @@
         el.hidden = false;
       }
 
-      function populateDraftModelSelect() {
-        const select = $('#setModelSelect');
-        select.replaceChildren();
-        settingsDraft.models.forEach(modelId => {
-          const opt = document.createElement('option');
-          opt.value = modelId;
-          opt.textContent = modelId;
-          select.appendChild(opt);
-        });
-        if (settingsDraft.model && settingsDraft.models.includes(settingsDraft.model)) {
-          select.value = settingsDraft.model;
-        } else if (settingsDraft.models.length > 0) {
-          settingsDraft.model = settingsDraft.models[0];
-          select.value = settingsDraft.model;
+      function setConnDiagPanel(diag, base) {
+        const panel = $('#connDiagPanel');
+        if (!diag) {
+          panel.hidden = true;
+          return;
         }
+        const clean = cleanBaseUrl(base || cfg.base);
+        const list = $('#connDiagList');
+        list.replaceChildren();
+        diag.causes.forEach(text => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          list.appendChild(li);
+        });
+
+        $('#connDiagCode').textContent = `curl -i "${clean}/models" -H "Authorization: Bearer <YOUR_API_KEY>"`;
+
+        const swapBtn = $('#diagSwapHostBtn');
+        if (diag.swappedUrl) {
+          swapBtn.hidden = false;
+          swapBtn.dataset.targetUrl = diag.swappedUrl;
+          swapBtn.textContent = `Try ${getHostLabel(diag.swappedUrl)}`;
+        } else {
+          swapBtn.hidden = true;
+          delete swapBtn.dataset.targetUrl;
+        }
+
+        panel.hidden = false;
+      }
       }
 
       function syncDraftModelVisibility() {
@@ -3153,6 +3315,7 @@
         $('#toggleApiKeyVis').setAttribute('aria-label', 'Show API key');
 
         setValidateLoading(false);
+        setConnDiagPanel(null);
 
         if (!settingsDraft.key.trim()) {
           setKeyStatusAlert('info', 'Enter your API key and click Validate to load available models.');
@@ -3162,7 +3325,9 @@
         } else if (draftKeyStatus === 'invalid') {
           setKeyStatusAlert('danger', 'API key was rejected or /models returned an invalid response.');
         } else if (draftKeyStatus === 'offline') {
-          setKeyStatusAlert('warning', 'Unable to reach the server. Verify the Base URL and CORS settings.');
+          const diag = diagnoseFetchError(settingsDraft.base, null);
+          setKeyStatusAlert('warning', diag.headline);
+          setConnDiagPanel(diag, settingsDraft.base);
         } else {
           setKeyStatusAlert('info', 'Click Validate to verify this API key and unlock the model dropdown.');
         }
@@ -3198,6 +3363,7 @@
 
         settingsDraft.base = $('#setBaseUrl').value;
         settingsDraft.key = $('#setApiKey').value;
+        setConnDiagPanel(null);
 
         const sig = getCredSig(settingsDraft.base, settingsDraft.key);
         if (!settingsDraft.key.trim()) {
@@ -3228,6 +3394,7 @@
         if (!key) {
           draftValidSig = null;
           draftKeyStatus = 'missing';
+          setConnDiagPanel(null);
           setKeyStatusAlert('warning', 'Please enter an API key before validating.');
           replayAnim($('#setApiKey'), 'shake');
           syncDraftModelVisibility();
@@ -3238,10 +3405,11 @@
         validateCtrl?.abort();
         const ac = validateCtrl = new AbortController();
         setValidateLoading(true);
+        setConnDiagPanel(null);
         setKeyStatusAlert('info', 'Contacting /models to validate API key...');
 
         try {
-          const { res, ms } = await fetchModelsWithTimeout(base, key, ac.signal, 10000);
+          const { res, ms, resolvedBase } = await fetchModelsWithTimeout(base, key, ac.signal, 10000);
           if (validateCtrl !== ac) return;
 
           if (res.ok) {
@@ -3253,7 +3421,13 @@
             }
 
             if (ids !== null) {
-              draftValidSig = getCredSig(base, key);
+              const effectiveBase = resolvedBase || base;
+              const autoAddedV1 = effectiveBase !== base;
+              if (autoAddedV1) {
+                settingsDraft.base = effectiveBase;
+                $('#setBaseUrl').value = effectiveBase;
+              }
+              draftValidSig = getCredSig(effectiveBase, key);
               draftKeyStatus = 'valid';
               settingsDraft.models = ids;
               if (!settingsDraft.model.trim() || (ids.length > 0 && !ids.includes(settingsDraft.model))) {
@@ -3262,7 +3436,7 @@
               draftManualMode = ids.length === 0;
               setKeyStatusAlert(
                 'success',
-                `API key is valid (${ms} ms) · ${ids.length} model${ids.length === 1 ? '' : 's'} loaded.`
+                `API key is valid (${ms} ms) · ${ids.length} model${ids.length === 1 ? '' : 's'} loaded${autoAddedV1 ? ' · /v1 auto-detected' : ''}.`
               );
             } else {
               draftValidSig = null;
@@ -3285,10 +3459,9 @@
           if (validateCtrl !== ac) return;
           draftValidSig = null;
           draftKeyStatus = 'offline';
-          const reason = err?.name === 'AbortError'
-            ? 'Validation timed out.'
-            : 'Unable to reach server. Make sure it is running and allows CORS.';
-          setKeyStatusAlert('danger', reason);
+          const diag = diagnoseFetchError(base, err);
+          setKeyStatusAlert('danger', diag.headline);
+          setConnDiagPanel(diag, base);
           replayAnim($('#keyStatusAlert'), 'shake');
         } finally {
           if (validateCtrl === ac) {
@@ -3319,11 +3492,20 @@
       });
       $('#validateKeyBtn').addEventListener('click', validateDraftKey);
 
-      $('#toggleManualModelBtn').addEventListener('click', () => {
-        if (!settingsDraft) return;
-        draftManualMode = !draftManualMode;
-        syncDraftModelVisibility();
+      $('#diagSwapHostBtn').addEventListener('click', e => {
+        const target = e.currentTarget.dataset.targetUrl;
+        if (!settingsDraft || !target) return;
+        settingsDraft.base = target;
+        $('#setBaseUrl').value = target;
         updateSettingsDirty();
+        validateDraftKey();
+      });
+
+      $('#diagCopyCurlBtn').addEventListener('click', async () => {
+        const cmd = $('#connDiagCode').textContent || '';
+        const ok = await copyText(cmd);
+        if (ok) showToast('curl command copied. Replace <YOUR_API_KEY> with your key.', 'success');
+        else showToast('Failed to copy curl command.', 'danger');
       });
 
       $('#setModelSelect').addEventListener('change', e => {
