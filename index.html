@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Main Page | IChat</title>
+  <title>IChat — Iroha Chat</title>
 
   <!-- Markdown renderer & HTML sanitizer (dengan fallback aman jika offline) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js" defer></script>
@@ -121,6 +121,7 @@
       --sidebar-w: 268px;
       --header-h: 56px;
       --chat-max: 740px;
+      --composer-max-h: clamp(96px, 26dvh, 180px);
 
       color-scheme: light;
     }
@@ -158,14 +159,41 @@
       outline-offset: 2px;
     }
 
-    /* Scrollbar tipis netral */
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb {
-      background: var(--color-border-strong);
-      border-radius: 999px;
+    /* Dekorasi scrollbar (floating glass pill, tanpa panah) */
+    @supports not selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: rgb(13 13 13 / 22%) transparent;
+      }
+      #msgInput {
+        scrollbar-color: rgb(13 13 13 / 24%) rgb(13 13 13 / 4%);
+      }
     }
-    ::-webkit-scrollbar-thumb:hover { background: var(--color-text-tertiary); }
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+      margin: 4px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgb(13 13 13 / 18%);
+      background-clip: content-box;
+      border: 3px solid transparent;
+      border-radius: 999px;
+      transition: background-color 150ms ease;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgb(13 13 13 / 32%);
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-thumb:active {
+      background: rgb(13 13 13 / 44%);
+      background-clip: content-box;
+    }
+    ::-webkit-scrollbar-button { display: none; }
+    ::-webkit-scrollbar-corner { background: transparent; }
 
     /* =====================================================================
        Liquid Glass Backdrop (1 elemen refraksi SVG untuk performa & depth)
@@ -1167,10 +1195,15 @@
       position: relative;
       z-index: 10;
       flex: 0 0 auto;
-      padding: 8px 16px calc(12px + env(safe-area-inset-bottom));
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      padding: 8px clamp(10px, 3vw, 16px) calc(12px + env(safe-area-inset-bottom));
     }
     .composer-inner {
-      max-width: var(--chat-max);
+      width: 100%;
+      max-width: min(var(--chat-max), 100%);
+      min-width: 0;
       margin: 0 auto;
     }
     .composer-card {
@@ -1178,6 +1211,9 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
       padding: 12px 12px 10px 16px;
       border-radius: 24px;
       background: var(--glass-composer);
@@ -1226,16 +1262,47 @@
     #msgInput {
       position: relative;
       z-index: 3;
+      display: block;
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       min-height: 26px;
-      max-height: 196px;
-      padding: 0;
+      max-height: var(--composer-max-h);
+      padding: 0 8px 2px 0;
       border: 0;
       background: transparent;
       resize: none;
+      overflow-x: hidden;
+      overflow-y: hidden;
+      scroll-padding-bottom: 6px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
       font-size: 15px;
       line-height: 1.5;
       color: var(--color-text);
+    }
+    #msgInput::-webkit-scrollbar {
+      width: 9px;
+    }
+    #msgInput::-webkit-scrollbar-track {
+      background: rgb(13 13 13 / 4%);
+      border-radius: 999px;
+      margin: 2px 0;
+    }
+    #msgInput::-webkit-scrollbar-thumb {
+      background: rgb(13 13 13 / 22%);
+      background-clip: content-box;
+      border: 2px solid transparent;
+      border-radius: 999px;
+    }
+    #msgInput::-webkit-scrollbar-thumb:hover {
+      background: rgb(13 13 13 / 36%);
+      background-clip: content-box;
+    }
+    #msgInput::-webkit-scrollbar-thumb:active {
+      background: rgb(13 13 13 / 48%);
+      background-clip: content-box;
     }
     #msgInput::placeholder { color: var(--color-text-tertiary); }
     #msgInput:focus { outline: none; }
@@ -1247,8 +1314,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
+      min-width: 0;
     }
     .composer-meta {
+      flex: 1 1 auto;
+      min-width: 0;
       font-size: 12px;
       color: var(--color-text-tertiary);
       overflow: hidden;
@@ -1256,25 +1326,28 @@
       white-space: nowrap;
     }
     #sendBtn {
-      width: 36px;
-      height: 36px;
       flex: none;
+      width: 34px;
+      height: 34px;
       padding: 0;
       border: 0;
       border-radius: 999px;
+      background: var(--color-primary-bg);
+      color: var(--color-primary-fg);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      background: var(--color-primary-bg);
-      color: var(--color-primary-fg);
       cursor: pointer;
       transition: background-color 140ms ease, opacity 140ms ease, transform 140ms var(--cubic-enter);
     }
     #sendBtn:hover:not(:disabled) { background: var(--color-primary-hover); }
-    #sendBtn:active:not(:disabled) { transform: scale(0.93); }
-    #sendBtn:disabled { opacity: 0.32; cursor: not-allowed; }
+    #sendBtn:active:not(:disabled) { transform: scale(0.94); }
+    #sendBtn:disabled {
+      background: var(--surface-soft-hover);
+      color: var(--color-text-tertiary);
+      cursor: not-allowed;
+    }
     #sendBtn svg { width: 17px; height: 17px; }
-
     .composer-foot {
       margin: 7px 0 0;
       text-align: center;
@@ -1653,24 +1726,13 @@
     }
     @keyframes spin { to { transform: rotate(360deg); } }
 
-    .reveal-in { animation: revealIn 200ms var(--cubic-enter); }
-    .icon-swap { animation: iconSwap 200ms var(--cubic-enter); }
-    .ping-tick { animation: pingTick 240ms var(--cubic-enter); }
-    .shake { animation: shake 380ms ease; }
+    .icon-swap { animation: iconSwap 180ms var(--cubic-enter); }
+    .ping-tick { animation: pingTick 220ms var(--cubic-enter); }
+    .shake { animation: shake 380ms var(--cubic-enter); }
 
-    /* Cegah auto-zoom input di iOS */
-    @media (max-width: 767px) {
-      input, textarea, select, #msgInput { font-size: 16px !important; }
-    }
-
-    /* =====================================================================
-       Aksesibilitas & Fallback Wajib (Glassmorphism Skill)
-       ===================================================================== */
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
       .glass-surface {
-        background: #ffffff;
-        backdrop-filter: none;
-        -webkit-backdrop-filter: none;
+        background: rgb(255 255 255 / 92%);
       }
     }
 
@@ -1923,6 +1985,30 @@
             </div>
           </div>
         </div>
+
+        <!-- Model selector (only visible after API key is validated) -->
+        <div id="modelFieldWrap" class="field" hidden>
+          <div class="field-head">
+            <label class="field-label" for="setModelSelect">Model</label>
+            <button type="button" id="toggleManualModelBtn" class="btn btn-ghost btn-sm" hidden>Manual input</button>
+          </div>
+          <select id="setModelSelect" class="select input-mono" aria-label="Select model"></select>
+          <input id="setModelManual" type="text" class="input input-mono" placeholder="Enter model ID..." autocomplete="off" spellcheck="false" hidden>
+          <span id="modelFieldHint" class="field-hint"></span>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Chat history management -->
+        <div class="field">
+          <div class="field-head">
+            <div>
+              <div class="field-label">Chat history</div>
+              <span class="field-hint">Permanently delete all conversations stored in this browser.</span>
+            </div>
+            <button type="button" id="wipeChatsBtn" class="btn btn-danger-ghost btn-sm">Delete all chats</button>
+          </div>
+        </div>
       </div>
 
       <div class="modal-footer">
@@ -1934,12 +2020,12 @@
     </div>
   </dialog>
 
-  <!-- Personalization Modal -->
-  <dialog id="personalizationDialog" class="app-dialog" aria-labelledby="personaTitle">
+  <!-- Personalization Modal (Separate from Settings) -->
+  <dialog id="personalizationDialog" class="app-dialog" aria-labelledby="personalizationTitle">
     <div class="modal-panel glass-surface">
       <div class="modal-header">
         <div class="modal-title-group">
-          <h2 id="personaTitle" class="modal-title">Personalization</h2>
+          <h2 id="personalizationTitle" class="modal-title">Personalization</h2>
           <span id="personaDirtyBadge" class="badge badge-warning" hidden>Unsaved</span>
         </div>
         <button type="button" class="icon-btn" data-close="personalizationDialog" aria-label="Close Personalization">
@@ -1953,25 +2039,24 @@
         <div class="field-grid">
           <div class="field">
             <label class="field-label" for="perUsername">Username</label>
-            <input id="perUsername" type="text" class="input" maxlength="60" placeholder="e.g. alex" autocomplete="off">
+            <input id="perUsername" type="text" class="input" placeholder="e.g. iroha" autocomplete="off">
           </div>
           <div class="field">
-            <label class="field-label" for="perUserFullName">User Full Name</label>
-            <input id="perUserFullName" type="text" class="input" maxlength="100" placeholder="Your full name" autocomplete="off">
+            <label class="field-label" for="perUserFullName">User full name</label>
+            <input id="perUserFullName" type="text" class="input" placeholder="e.g. Iroha Kazama" autocomplete="off">
           </div>
         </div>
 
         <div class="field">
-          <label class="field-label" for="perAiName">AI Name</label>
-          <input id="perAiName" type="text" class="input" maxlength="60" placeholder="Default: IChat" autocomplete="off">
-          <span class="field-hint">Displayed above assistant replies and included in the system context.</span>
+          <label class="field-label" for="perAiName">AI name</label>
+          <input id="perAiName" type="text" class="input" placeholder="e.g. IChat" autocomplete="off">
         </div>
 
         <div class="field">
           <label class="field-label" for="perInstructions">Instructions</label>
-          <textarea id="perInstructions" class="textarea" rows="8" maxlength="6000" placeholder="Describe tone, language, rules, or response preferences (max 6,000 characters including spaces and symbols)."></textarea>
+          <textarea id="perInstructions" class="textarea" rows="7" maxlength="6000" placeholder="Custom instructions for tone, style, language, or formatting..."></textarea>
           <div class="counter-row">
-            <span class="field-hint">Includes spaces, line breaks, and symbols.</span>
+            <span class="field-hint">Max 6,000 characters (includes spaces &amp; symbols).</span>
             <span id="charCounter">0 / 6000</span>
           </div>
         </div>
@@ -2495,10 +2580,22 @@
         }
       }
 
+      function getComposerMaxHeight() {
+        const ta = $('#msgInput');
+        const computed = parseFloat(window.getComputedStyle(ta).maxHeight);
+        if (Number.isFinite(computed) && computed > 0) return computed;
+        return Math.min(180, Math.max(96, Math.round(window.innerHeight * 0.26)));
+      }
+
       function growComposer() {
         const ta = $('#msgInput');
+        const maxH = getComposerMaxHeight();
+        const minH = 26;
         ta.style.height = 'auto';
-        ta.style.height = Math.min(ta.scrollHeight, 196) + 'px';
+        const contentH = ta.scrollHeight;
+        const targetH = Math.min(Math.max(contentH, minH), maxH);
+        ta.style.height = targetH + 'px';
+        ta.style.overflowY = contentH > maxH ? 'auto' : 'hidden';
       }
 
       function scrollToBottom(force = false) {
@@ -3261,6 +3358,21 @@
 
         panel.hidden = false;
       }
+
+      // Populate model dropdown options from validated /models response
+      function populateDraftModelSelect() {
+        const select = $('#setModelSelect');
+        select.replaceChildren();
+        settingsDraft.models.forEach(modelId => {
+          const opt = document.createElement('option');
+          opt.value = modelId;
+          opt.textContent = modelId;
+          select.appendChild(opt);
+        });
+        if (!settingsDraft.model || !settingsDraft.models.includes(settingsDraft.model)) {
+          settingsDraft.model = settingsDraft.models[0] || '';
+        }
+        select.value = settingsDraft.model;
       }
 
       function syncDraftModelVisibility() {
@@ -3508,6 +3620,13 @@
         else showToast('Failed to copy curl command.', 'danger');
       });
 
+      $('#toggleManualModelBtn').addEventListener('click', () => {
+        if (!settingsDraft) return;
+        draftManualMode = !draftManualMode;
+        syncDraftModelVisibility();
+        updateSettingsDirty();
+      });
+
       $('#setModelSelect').addEventListener('change', e => {
         if (!settingsDraft) return;
         settingsDraft.model = e.target.value;
@@ -3715,6 +3834,9 @@
         syncSendButton();
       });
 
+      window.addEventListener('resize', growComposer);
+      window.visualViewport?.addEventListener('resize', growComposer);
+
       $('#msgInput').addEventListener('keydown', e => {
         if (
           e.key === 'Enter' &&
@@ -3730,13 +3852,6 @@
       $('#sendBtn').addEventListener('click', () => {
         if (streamCtrl) streamCtrl.abort();
         else sendMessage();
-      });
-
-      /* Re-render saved messages once deferred markdown libraries load */
-      window.addEventListener('DOMContentLoaded', () => {
-        if (window.marked && window.DOMPurify && getActiveChat()?.msgs?.length) {
-          renderMessages();
-        }
       });
 
       /* Tutup dialog umum lewat tombol X, Escape, atau klik backdrop */
@@ -3772,6 +3887,7 @@
          Inisialisasi & Glassmorphism Freeze Harness (?state= / ?t= / ?reduced=)
          ================================================================= */
       renderAll();
+      growComposer();
       checkGatewayPing();
       startPingPolling();
 
