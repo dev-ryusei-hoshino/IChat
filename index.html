@@ -838,6 +838,13 @@
     }
     .btn-danger-ghost:hover:not(:disabled) { background: var(--color-danger-bg); }
 
+    .btn.is-copied {
+      color: var(--color-success);
+      border-color: var(--color-success-border);
+      background: var(--color-success-bg);
+      animation: copyPop 180ms var(--cubic-enter);
+    }
+
     .icon-btn {
       width: 36px;
       height: 36px;
@@ -2176,7 +2183,8 @@
               'Check the protocol (http:// or https://), hostname, and port number.',
               'Remove extra spaces or invalid characters from Base URL.'
             ],
-            swappedUrl: null
+            swappedUrl: null,
+            preflightBlocked: false
           };
         }
 
@@ -2185,7 +2193,8 @@
             shortStatus: 'Invalid URL',
             headline: err.message,
             causes: ['Use a valid URL such as http://localhost:20128/v1 or https://api.openai.com/v1.'],
-            swappedUrl: null
+            swappedUrl: null,
+            preflightBlocked: false
           };
         }
 
@@ -2198,6 +2207,22 @@
           swappedUrl = alt.href.replace(/\/+$/, '');
         }
 
+        if (err?.preflightBlocked) {
+          const statusNote = typeof err.probeStatus === 'number' ? ` (HTTP ${err.probeStatus})` : '';
+          return {
+            shortStatus: 'CORS preflight',
+            headline: `CORS preflight (OPTIONS) blocked by the gateway. GET worked without Authorization${statusNote}.`,
+            causes: [
+              'Browsers send an OPTIONS preflight request whenever Authorization or Content-Type: application/json is attached; curl skips preflight.',
+              'Handle OPTIONS requests with status 204 and return Access-Control-Allow-Origin: *, Access-Control-Allow-Methods: GET, POST, OPTIONS, and Access-Control-Allow-Headers: Authorization, Content-Type.',
+              'Check that your framework (e.g. Next.js route/middleware) or Cloudflare is not blocking OPTIONS with 405 or a challenge.'
+            ],
+            swappedUrl,
+            preflightBlocked: true,
+            probeStatus: err.probeStatus
+          };
+        }
+
         if (err?.name === 'AbortError') {
           return {
             shortStatus: 'Timeout',
@@ -2206,7 +2231,8 @@
               'Verify the gateway server is running and not overloaded.',
               'Confirm the host, port, and firewall rules allow traffic.'
             ],
-            swappedUrl
+            swappedUrl,
+            preflightBlocked: false
           };
         }
 
@@ -2238,12 +2264,12 @@
           causes.push(`Check that the server is listening on ${parsed.host} (localhost vs 127.0.0.1 can differ for IPv4/IPv6).`);
         }
 
-        causes.push('Ensure your gateway enables CORS (Access-Control-Allow-Origin, OPTIONS preflight, and Authorization/Content-Type headers).');
+        causes.push('Ensure your gateway handles OPTIONS preflight with Access-Control-Allow-Origin, Access-Control-Allow-Methods: GET, POST, OPTIONS, and Access-Control-Allow-Headers: Authorization, Content-Type.');
         if (isLoopback) {
           causes.push('In Chromium browsers, local network calls from another origin also need Access-Control-Allow-Private-Network: true.');
         }
 
-        return { shortStatus, headline, causes, swappedUrl };
+        return { shortStatus, headline, causes, swappedUrl, preflightBlocked: false };
       }
 
       function getHostLabel(raw) {
@@ -2276,27 +2302,95 @@
         el.classList.add(cls);
       }
 
-      /* Copy aman di dalam sandboxed iframe */
-      function copyText(text) {
-        const value = String(text ?? '');
+      /* Cari container teratas (dialog[open] agar tidak terkena inert dari showModal()) */
+      function getCopyMountNode() {
+        const openDialogs = $$('dialog[open]');
+        return openDialogs.length ? openDialogs[openDialogs.length - 1] : document.body;
+      }
+
+      /* Fallback seleksi manual agar user bisa langsung Ctrl+C / Cmd+C */
+      function selectElementText(el) {
+        if (!el || !window.getSelection) return;
         try {
-          const ta = document.createElement('textarea');
-          ta.value = value;
-          ta.setAttribute('readonly', '');
-          ta.style.position = 'fixed';
-          ta.style.left = '-9999px';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          ta.setSelectionRange(0, value.length);
-          const ok = document.execCommand('copy');
-          document.body.removeChild(ta);
-          if (ok) return Promise.resolve(true);
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
         } catch {}
-        if (navigator.clipboard?.writeText) {
-          return navigator.clipboard.writeText(value).then(() => true).catch(() => false);
+      }
+
+      /* Copy aman di dalam sandboxed iframe maupun top-layer <dialog> */
+      async function copyText(text) {
+        const value = String(text ?? '');
+        if (!value) return false;
+
+        const prevActive = document.activeElement;
+        const sel = window.getSelection?.();
+        const prevRanges = [];
+        if (sel) {
+          for (let i = 0; i < sel.rangeCount; i++) {
+            prevRanges.push(sel.getRangeAt(i).cloneRange());
+          }
         }
-        return Promise.resolve(false);
+
+        const mount = getCopyMountNode();
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('aria-hidden', 'true');
+        ta.setAttribute('tabindex', '-1');
+        ta.setAttribute('inputmode', 'none');
+        if (window.matchMedia?.('(pointer: coarse)').matches) {
+          ta.setAttribute('readonly', '');
+        }
+        ta.style.cssText = [
+          'position:fixed',
+          'top:0',
+          'left:0',
+          'width:2px',
+          'height:2px',
+          'padding:0',
+          'margin:0',
+          'border:0',
+          'outline:none',
+          'box-shadow:none',
+          'background:transparent',
+          'font-size:16px',
+          'opacity:0.01',
+          'pointer-events:none'
+        ].join(';');
+
+        let copied = false;
+        try {
+          mount.appendChild(ta);
+          ta.focus({ preventScroll: true });
+          ta.select();
+          ta.setSelectionRange(0, ta.value.length);
+          copied = Boolean(document.execCommand('copy'));
+        } catch {
+          copied = false;
+        } finally {
+          ta.remove();
+          try {
+            if (sel) {
+              sel.removeAllRanges();
+              prevRanges.forEach(r => sel.addRange(r));
+            }
+            if (prevActive && typeof prevActive.focus === 'function' && prevActive.isConnected) {
+              prevActive.focus({ preventScroll: true });
+            }
+          } catch {}
+        }
+
+        if (copied) return true;
+
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(value);
+            return true;
+          } catch {}
+        }
+        return false;
       }
 
       /* =================================================================
@@ -2349,11 +2443,13 @@
       /* Status validasi API key aktif (disimpan di memori, selalu diverifikasi ke server) */
       let activeValidSig = null;
       let activeKeyStatus = cfg.key.trim() ? 'checking' : 'missing';
+      let activeKeyDiag = null;
 
       /* State draf modal */
       let settingsDraft = null;
       let draftValidSig = null;
       let draftKeyStatus = 'missing';
+      let draftKeyDiag = null;
       let draftManualMode = false;
       let personaDraft = null;
 
@@ -2450,6 +2546,28 @@
         return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
       }
 
+      /* Probe GET sederhana tanpa Authorization untuk membedakan offline vs preflight OPTIONS terblokir */
+      async function probeSimpleGet(url, signal) {
+        const probeCtrl = new AbortController();
+        const timer = setTimeout(() => probeCtrl.abort(), 4000);
+        const onOuterAbort = () => probeCtrl.abort();
+        if (signal) {
+          if (signal.aborted) {
+            clearTimeout(timer);
+            return null;
+          }
+          signal.addEventListener('abort', onOuterAbort, { once: true });
+        }
+        try {
+          return await fetch(url, { method: 'GET', signal: probeCtrl.signal });
+        } catch {
+          return null;
+        } finally {
+          clearTimeout(timer);
+          if (signal) signal.removeEventListener('abort', onOuterAbort);
+        }
+      }
+
       async function fetchModelsWithTimeout(base, key, signal, timeoutMs = 8000) {
         const clean = cleanBaseUrl(base);
         let parsed;
@@ -2472,6 +2590,7 @@
         const headers = {};
         if (key && key.trim()) headers.Authorization = 'Bearer ' + key.trim();
 
+        let attemptBase = clean;
         const t0 = performance.now();
         try {
           const res = await fetch(`${clean}/models`, {
@@ -2483,6 +2602,7 @@
           // If user omitted /v1 on a bare host and /models returns 404, try /v1/models once.
           if (res.status === 404 && (parsed.pathname === '/' || parsed.pathname === '')) {
             const v1Base = `${clean}/v1`;
+            attemptBase = v1Base;
             const v1Res = await fetch(`${v1Base}/models`, {
               method: 'GET',
               headers,
@@ -2497,6 +2617,17 @@
 
           const ms = Math.max(1, Math.round(performance.now() - t0));
           return { res, ms, resolvedBase: clean };
+        } catch (err) {
+          if (err instanceof TypeError && key && key.trim() && !controller.signal.aborted) {
+            const probeRes = await probeSimpleGet(`${attemptBase}/models`, signal);
+            if (probeRes) {
+              const preflightErr = new TypeError(err.message || 'CORS preflight blocked.');
+              preflightErr.preflightBlocked = true;
+              preflightErr.probeStatus = probeRes.status;
+              throw preflightErr;
+            }
+          }
+          throw err;
         } finally {
           clearTimeout(timer);
           if (signal) signal.removeEventListener('abort', onOuterAbort);
@@ -2539,7 +2670,7 @@
         } else if (activeKeyStatus === 'offline') {
           bannerSlot.hidden = false;
           banner.className = 'alert alert-info';
-          bannerText.textContent = diagnoseFetchError(cfg.base, null).headline;
+          bannerText.textContent = (activeKeyDiag || diagnoseFetchError(cfg.base, null)).headline;
         } else {
           bannerSlot.hidden = true;
         }
@@ -2832,9 +2963,11 @@
           copyBtn.className = 'code-copy-btn';
           copyBtn.textContent = 'Copy';
           copyBtn.addEventListener('click', async () => {
-            const ok = await copyText(code ? code.textContent : pre.textContent);
+            const targetCode = code || pre;
+            const ok = await copyText(targetCode.textContent);
             if (!ok) {
-              showToast('Failed to copy code.', 'danger');
+              selectElementText(targetCode);
+              showToast('Copy blocked. Code selected — press Ctrl+C / Cmd+C.', 'warning');
               return;
             }
             copyBtn.classList.add('is-copied');
@@ -3097,9 +3230,18 @@
           }
         } catch (err) {
           if (err?.name !== 'AbortError') {
-            const hint = err instanceof TypeError
-              ? ` ${diagnoseFetchError(cfg.base, err).headline}`
-              : '';
+            let hint = '';
+            if (err instanceof TypeError) {
+              let diagErr = err;
+              const probeRes = await probeSimpleGet(`${cleanBaseUrl(cfg.base)}/models`, ac.signal);
+              if (probeRes) {
+                diagErr = new TypeError(err.message || 'CORS preflight blocked.');
+                diagErr.preflightBlocked = true;
+                diagErr.probeStatus = probeRes.status;
+              }
+              activeKeyDiag = diagnoseFetchError(cfg.base, diagErr);
+              hint = ` ${activeKeyDiag.headline}`;
+            }
             assistantMsg.err = true;
             assistantMsg.errText = `${err?.message || 'Request failed.'}${hint}`;
           }
@@ -3228,6 +3370,7 @@
                 }
                 activeValidSig = getCredSig(cfg.base, reqKey);
                 activeKeyStatus = 'valid';
+                activeKeyDiag = null;
                 cfg.models = ids;
                 if (!cfg.model.trim() && ids.length > 0) cfg.model = ids[0];
                 saveCfg();
@@ -3243,6 +3386,7 @@
               } else {
                 activeValidSig = null;
                 activeKeyStatus = 'invalid';
+                activeKeyDiag = null;
                 updateGatewayUI({
                   state: 'warn',
                   host,
@@ -3254,6 +3398,7 @@
             } else {
               activeValidSig = null;
               activeKeyStatus = 'missing';
+              activeKeyDiag = null;
               updateGatewayUI({
                 state: ms >= 600 ? 'warn' : 'online',
                 host,
@@ -3265,6 +3410,7 @@
           } else if (res.status === 401 || res.status === 403) {
             activeValidSig = null;
             activeKeyStatus = reqKey.trim() ? 'invalid' : 'missing';
+            activeKeyDiag = null;
             updateGatewayUI({
               state: 'warn',
               host,
@@ -3275,6 +3421,7 @@
           } else {
             activeValidSig = null;
             if (reqKey.trim()) activeKeyStatus = 'invalid';
+            activeKeyDiag = null;
             updateGatewayUI({
               state: 'offline',
               host,
@@ -3287,11 +3434,13 @@
           if (pingCtrl !== ac || reqBase !== cfg.base || reqKey !== cfg.key) return;
           activeValidSig = null;
           if (reqKey.trim()) activeKeyStatus = 'offline';
+          const diag = diagnoseFetchError(reqBase, err);
+          activeKeyDiag = diag;
           updateGatewayUI({
             state: 'offline',
             host,
             latencyMs: null,
-            statusText: diagnoseFetchError(reqBase, err).shortStatus,
+            statusText: diag.shortStatus,
             metaText: formatTimeNow()
           });
         } finally {
@@ -3311,28 +3460,31 @@
         }, PING_INTERVAL_MS);
       }
 
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) checkGatewayPing(false);
-      });
-
       /* =================================================================
-         Settings Modal (API Key Gate + Auto Model Dropdown + Save/Discard)
+         Settings Modal (API Key Validation Gate + Save / Discard)
          ================================================================= */
       function setKeyStatusAlert(variant, text) {
-        const el = $('#keyStatusAlert');
+        const box = $('#keyStatusAlert');
         if (!text) {
-          el.hidden = true;
+          box.hidden = true;
           return;
         }
-        el.className = `alert alert-${variant}`;
+        box.hidden = false;
+        box.className = `alert alert-${variant}`;
         $('#keyStatusText').textContent = text;
-        el.hidden = false;
       }
+
+      let diagCopyResetTimer = null;
 
       function setConnDiagPanel(diag, base) {
         const panel = $('#connDiagPanel');
+        const copyBtn = $('#diagCopyCurlBtn');
+        clearTimeout(diagCopyResetTimer);
+        copyBtn.classList.remove('is-copied');
+
         if (!diag) {
           panel.hidden = true;
+          copyBtn.textContent = 'Copy curl test';
           return;
         }
         const clean = cleanBaseUrl(base || cfg.base);
@@ -3344,7 +3496,20 @@
           list.appendChild(li);
         });
 
-        $('#connDiagCode').textContent = `curl -i "${clean}/models" -H "Authorization: Bearer <YOUR_API_KEY>"`;
+        const testOrigin = window.location.origin?.startsWith('http')
+          ? window.location.origin
+          : 'http://localhost';
+
+        if (diag.preflightBlocked) {
+          $('#connDiagCode').textContent =
+            `curl -i -X OPTIONS "${clean}/models" -H "Origin: ${testOrigin}" -H "Access-Control-Request-Method: GET" -H "Access-Control-Request-Headers: authorization,content-type"`;
+          copyBtn.textContent = 'Copy OPTIONS test';
+        } else {
+          $('#connDiagCode').textContent =
+            `curl -i "${clean}/models" -H "Authorization: Bearer <YOUR_API_KEY>"`;
+          copyBtn.textContent = 'Copy curl test';
+        }
+        copyBtn.dataset.baseLabel = copyBtn.textContent;
 
         const swapBtn = $('#diagSwapHostBtn');
         if (diag.swappedUrl) {
@@ -3437,7 +3602,7 @@
         } else if (draftKeyStatus === 'invalid') {
           setKeyStatusAlert('danger', 'API key was rejected or /models returned an invalid response.');
         } else if (draftKeyStatus === 'offline') {
-          const diag = diagnoseFetchError(settingsDraft.base, null);
+          const diag = draftKeyDiag || diagnoseFetchError(settingsDraft.base, null);
           setKeyStatusAlert('warning', diag.headline);
           setConnDiagPanel(diag, settingsDraft.base);
         } else {
@@ -3459,6 +3624,7 @@
         };
         draftValidSig = isKeyCurrentlyValid() ? getCredSig(cfg.base, cfg.key) : null;
         draftKeyStatus = cfg.key.trim() ? activeKeyStatus : 'missing';
+        draftKeyDiag = draftKeyStatus === 'offline' ? activeKeyDiag : null;
         draftManualMode = Boolean(
           settingsDraft.model &&
           settingsDraft.models.length > 0 &&
@@ -3475,6 +3641,7 @@
 
         settingsDraft.base = $('#setBaseUrl').value;
         settingsDraft.key = $('#setApiKey').value;
+        draftKeyDiag = null;
         setConnDiagPanel(null);
 
         const sig = getCredSig(settingsDraft.base, settingsDraft.key);
@@ -3517,6 +3684,7 @@
         validateCtrl?.abort();
         const ac = validateCtrl = new AbortController();
         setValidateLoading(true);
+        draftKeyDiag = null;
         setConnDiagPanel(null);
         setKeyStatusAlert('info', 'Contacting /models to validate API key...');
 
@@ -3541,6 +3709,7 @@
               }
               draftValidSig = getCredSig(effectiveBase, key);
               draftKeyStatus = 'valid';
+              draftKeyDiag = null;
               settingsDraft.models = ids;
               if (!settingsDraft.model.trim() || (ids.length > 0 && !ids.includes(settingsDraft.model))) {
                 settingsDraft.model = ids[0] || '';
@@ -3553,17 +3722,20 @@
             } else {
               draftValidSig = null;
               draftKeyStatus = 'invalid';
+              draftKeyDiag = null;
               setKeyStatusAlert('danger', 'Endpoint responded with 200 OK, but JSON does not match OpenAI /models format.');
               replayAnim($('#keyStatusAlert'), 'shake');
             }
           } else if (res.status === 401 || res.status === 403) {
             draftValidSig = null;
             draftKeyStatus = 'invalid';
+            draftKeyDiag = null;
             setKeyStatusAlert('danger', `Invalid API key (HTTP ${res.status}).`);
             replayAnim($('#setApiKey'), 'shake');
           } else {
             draftValidSig = null;
             draftKeyStatus = 'invalid';
+            draftKeyDiag = null;
             setKeyStatusAlert('danger', `Server rejected validation request (HTTP ${res.status}).`);
             replayAnim($('#keyStatusAlert'), 'shake');
           }
@@ -3572,6 +3744,7 @@
           draftValidSig = null;
           draftKeyStatus = 'offline';
           const diag = diagnoseFetchError(base, err);
+          draftKeyDiag = diag;
           setKeyStatusAlert('danger', diag.headline);
           setConnDiagPanel(diag, base);
           replayAnim($('#keyStatusAlert'), 'shake');
@@ -3614,10 +3787,29 @@
       });
 
       $('#diagCopyCurlBtn').addEventListener('click', async () => {
-        const cmd = $('#connDiagCode').textContent || '';
+        const codeEl = $('#connDiagCode');
+        const btn = $('#diagCopyCurlBtn');
+        const cmd = codeEl.textContent || '';
         const ok = await copyText(cmd);
-        if (ok) showToast('curl command copied. Replace <YOUR_API_KEY> with your key.', 'success');
-        else showToast('Failed to copy curl command.', 'danger');
+        if (!ok) {
+          selectElementText(codeEl);
+          showToast('Copy blocked. Command selected — press Ctrl+C / Cmd+C.', 'warning');
+          return;
+        }
+        clearTimeout(diagCopyResetTimer);
+        const baseLabel = btn.dataset.baseLabel || 'Copy curl test';
+        btn.classList.add('is-copied');
+        btn.textContent = 'Copied';
+        showToast(
+          cmd.includes('-X OPTIONS')
+            ? 'OPTIONS preflight test command copied.'
+            : 'curl command copied. Replace <YOUR_API_KEY> with your key.',
+          'success'
+        );
+        diagCopyResetTimer = setTimeout(() => {
+          btn.classList.remove('is-copied');
+          btn.textContent = baseLabel;
+        }, 1500);
       });
 
       $('#toggleManualModelBtn').addEventListener('click', () => {
@@ -3660,15 +3852,18 @@
           cfg.model = '';
           activeValidSig = null;
           activeKeyStatus = 'missing';
+          activeKeyDiag = null;
         } else if (isDraftKeyValid()) {
           cfg.models = [...settingsDraft.models];
           cfg.model = settingsDraft.model.trim() || cfg.models[0] || '';
           activeValidSig = getCredSig(nextBase, nextKey);
           activeKeyStatus = 'valid';
+          activeKeyDiag = null;
         } else {
           cfg.models = [];
           activeValidSig = null;
           activeKeyStatus = 'checking';
+          activeKeyDiag = null;
         }
 
         saveCfg();
